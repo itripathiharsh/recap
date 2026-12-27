@@ -1,169 +1,127 @@
-# recap — Autonomous Meeting Intelligence & Hinglish Recorder
+<p align="center">
+  <img src="dashboard/public/landing-footer-logo.png" alt="recap" width="260">
+</p>
 
-<div align="center">
-  <img src="dashboard/public/landing-footer-logo.png" alt="recap logo" width="320" />
-  <p><strong>From Meetings to Meaning.</strong></p>
-  <p>Autonomous Google Meet recording, verbatim Hinglish transcription, neural speaker diarization, and executive Minutes of Meeting — 100% free cloud and local pipeline.</p>
-</div>
+<p align="center">
+  <b>Records your Google Meet, understands Hinglish, and writes the minutes.</b><br>
+  A self-hosted meeting assistant: it joins on schedule, transcribes mixed Hindi and English, names the speakers, and lists decisions and action items.
+</p>
 
----
+<p align="center">
+  <a href="https://recap-meet.vercel.app/"><b>Website</b></a> ·
+  <a href="#quickstart"><b>Quickstart</b></a> ·
+  <a href="#architecture"><b>Architecture</b></a> ·
+  <a href="#limitations"><b>Limitations</b></a>
+</p>
 
-## Overview
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white">
+  <img alt="Playwright" src="https://img.shields.io/badge/Playwright-2EAD33?logo=playwright&logoColor=white">
+  <img alt="Next.js 14" src="https://img.shields.io/badge/Next.js-14-000000?logo=nextdotjs&logoColor=white">
+  <img alt="Supabase" src="https://img.shields.io/badge/Supabase-3FCF8E?logo=supabase&logoColor=white">
+  <img alt="Gemini and Groq" src="https://img.shields.io/badge/AI-Gemini%20%2B%20Groq-4285F4">
+</p>
 
-**recap** is a self-hosted meeting intelligence platform designed for founders, engineering leads, and product teams. It joins scheduled Google Meet sessions autonomously, captures high-fidelity 16kHz audio through virtual audio sinks, transcribes dialogues (with native support for conversational Hinglish code-switching), attributes real speaker names, and generates structured executive MOM (decisions, action items, and open questions).
+<p align="center">
+  <img src="docs/images/landing.png" width="820" alt="recap website">
+</p>
 
-### Key Highlights
-- **100% Free-Tier Architecture**: Built on Google Gemini 2.5 Flash, Groq Whisper Large v3, pyannote.audio, and Supabase free tier with ₹0 / $0 monthly infrastructure cost.
-- **Native Hinglish Speech-to-Text**: Unlike traditional speech engines that hallucinate or force Hindi into awkward English translations, recap's Gemini 2.5 Flash engine transcribes verbatim Roman-script Hinglish with custom phonetic anchors.
-- **4-Key Cloud Failover Cascade**: Seamless automatic failover across dual Gemini and dual Groq keys (with automated MP3 compression if >24MB), backed by local `faster-whisper` as an offline safety net.
-- **Silent Autonomous Bot**: Runs headlessly in virtual displays (`DISPLAY=:99`) with PulseAudio null-sink loopbacks. No audio bleed, no echo, and no disruptive bot avatars.
-- **Neural Speaker Intelligence**: Combines pyannote 3.1 voice embeddings, Google Meet DOM participant scraping, and LLM contextual analysis to map voice segments to real human names (e.g., `Harsh Vardhan Tripathi`), with 1-click inline editing in the web console.
-- **Executive MOM**: Generates concise meeting summaries, structured decisions, and action items with assigned owners (`@name`) and deadlines.
-- **7-Day Automated Audio Retention**: Audio is temporarily preserved for 7 days and automatically cleaned up, while structured metadata and transcripts remain permanently in Supabase.
+> **Ask before you record.** Tell everyone in the meeting and get their consent. In many places the law requires it.
 
----
+## What it does
 
-## System Architecture
+- **Joins by itself.** A headless browser enters the scheduled Google Meet and records the audio.
+- **Handles real Hinglish.** Speech is written the way people speak it, in Roman script, instead of being forced into English.
+- **Knows who said what.** Voice separation is matched with Meet's participant list and the conversation to replace `SPEAKER_01` with a name. You can correct a name in one click.
+- **Writes useful minutes.** Summary, decisions, open questions, and action items with owner and deadline.
+- **Keeps going when a service fails.** Transcription moves from Gemini to Groq Whisper to a local Whisper model.
+- **Cleans up.** Audio is deleted after a set number of days (7 by default); transcripts and minutes stay in your own database.
 
-```
-                                    +-----------------------------------------+
-                                    |        USER'S BROWSER / CLIENT          |
-                                    +-----------------------------------------+
-                                                         |
-                                                         | HTTPS / WSS
-                                                         v
-                                    +-----------------------------------------+
-                                    |          NEXT.JS DASHBOARD              |
-                                    |        (Vercel / Local Host)            |
-                                    | - / (Landing Page: 5 Core Views)        |
-                                    | - /dashboard                            |
-                                    | - /meetings & /meetings/[id]            |
-                                    | - Realtime Subscriptions                |
-                                    +-----------------------------------------+
-                                              |                     ^
-                       Direct DB queries / RLS|                     | Realtime updates
-                                              v                     |
-+-----------------------------------------------------------------------------------------------+
-|                                      SUPABASE CLOUD                                            |
-|  - meetings, jobs, transcripts, speaker_turns, mom, system_events                             |
-+-----------------------------------------------------------------------------------------------+
-                                      ^                                |
-                      Updates State & |                                | Polls upcoming meetings
-                      Saves Artifacts |                                | (Atomic claims)
-                                      |                                v
-+-----------------------------------------------------------------------------------------------+
-|                             WORKER / SCHEDULER DAEMON (WSL2 / Linux VM)                       |
-|                                                                                               |
-|  1. Playwright Headless Chromium (Xvfb DISPLAY=:99)                                           |
-|  2. PulseAudio VirtualSink + FFmpeg (16kHz mono WAV)                                          |
-|  3. Gemini 2.5 Flash STT (Primary) -> Groq Whisper v3 -> faster-whisper (Fallback)            |
-|  4. pyannote.audio 3.1 Diarization                                                            |
-|  5. Speaker Resolver (DOM Scrape + Dialogue Context -> Real Human Names)                      |
-|  6. Executive MOM Generator (Gemini 2.5 Flash / Groq)                                         |
-|  7. Supabase Realtime Sync & 7-Day Storage Cleanup                                            |
-+-----------------------------------------------------------------------------------------------+
+## Architecture
+
+```mermaid
+flowchart LR
+    U([You]) --> D[Next.js dashboard]
+    D <--> DB[(Supabase<br>meetings, transcripts, minutes)]
+    DB -- due meetings --> S[Scheduler<br>or GitHub Actions]
+    subgraph Worker["Worker (Linux, Python)"]
+        S --> J[Join and record<br>Playwright + FFmpeg]
+        J --> F{Enough<br>speech?}
+        F -- yes --> T[Speech to text]
+        F -- yes --> P[Speaker separation<br>pyannote]
+        T --> M[Merge]
+        P --> M
+        M --> N[Match names]
+        N --> O[Write minutes]
+    end
+    O --> DB
+    O --> E[Email delivery]
 ```
 
----
+Speech to text tries **Gemini 2.5 Flash**, then **Groq Whisper Large v3**, then **faster-whisper** on the machine itself.
 
-## Repository Structure
+| Folder | What's inside |
+|---|---|
+| `src/` | The Python worker: joining, recording, speech to text, speakers, minutes, delivery |
+| `dashboard/` | The Next.js web app and landing page |
+| `prompts/` | Prompts for minutes and speaker names |
+| `supabase/migrations/` | Tables and row-level security rules |
+| `.github/workflows/` | Runs the recorder on GitHub Actions, without a server |
+| `systemd/` | Services for running it all day on a Linux machine |
 
-```
-├── config/                  # Meeting allowlist & runtime configuration
-├── dashboard/               # Next.js 14 Web Console & Marketing Landing Page
-│   ├── public/              # Brand assets & logos
-│   ├── src/
-│   │   ├── app/             # App Router pages (/ , /dashboard, /meetings, etc.)
-│   │   ├── components/      # UI components & AppShell
-│   │   └── lib/             # Supabase client & utilities
-│   ├── package.json
-│   └── next.config.mjs
-├── prompts/                 # System prompts for MOM generation & speaker resolution
-├── src/                     # Python core backend daemon
-│   ├── recorder.py          # Playwright Google Meet joiner & DOM participant scraper
-│   ├── stt_worker.py        # Dual-cloud STT cascade (Gemini Flash -> Groq -> Whisper)
-│   ├── diarize.py           # pyannote.audio neural speaker diarization
-│   ├── merge.py             # Aligns diarization turns with transcript text
-│   ├── speaker_resolver.py  # Resolves SPEAKER_XX to real names
-│   ├── mom_generator.py     # Generates executive summary, decisions & action items
-│   ├── supabase_client.py   # Database sync & state persistence
-│   ├── scheduler.py         # Polling loop & atomic job claimer
-│   ├── worker.py            # End-to-end pipeline execution runner
-│   └── cleanup.py           # 7-day audio cleanup script
-├── systemd/                 # systemd service units for 24/7 background execution
-├── .env.example             # Template for all environment variables
-├── requirements.txt         # Pinned Python dependencies
-└── README.md
-```
+## Quickstart
 
----
+You need Ubuntu 22.04 or newer (WSL2 works), Python 3.11, Node.js, a [Supabase](https://supabase.com) project, and keys for Gemini, Groq and Hugging Face.
 
-## Quick Start
+1. **Install**
+   ```bash
+   sudo apt-get install -y ffmpeg pulseaudio xvfb
+   git clone https://github.com/itripathiharsh/recap.git && cd recap
+   python3 -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt && playwright install chromium
+   ```
+2. **Configure.** Copy `.env.example` to `.env` and fill it in. At least:
 
-### 1. Backend Setup (Linux / WSL2)
+   | Variable | For |
+   |---|---|
+   | `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Database. The service role key must stay on the worker |
+   | `GEMINI_API_KEY`, `GROQ_API_KEY` | Transcription and minutes. A second key of each is optional |
+   | `HUGGINGFACE_TOKEN` | Speaker separation. Accept the terms of `pyannote/speaker-diarization-3.1` first |
 
-#### Prerequisites
-- Ubuntu 22.04 / 24.04 (or WSL2 on Windows)
-- Python 3.10+
-- FFmpeg & PulseAudio:
-  ```bash
-  sudo apt-get update && sudo apt-get install -y ffmpeg pulseaudio xvfb
-  ```
+   Then apply the SQL files in `supabase/migrations/` to your project.
+3. **Run** the worker, and the dashboard in a second terminal
+   ```bash
+   pulseaudio --start; export DISPLAY=:99; Xvfb :99 -screen 0 1280x720x24 &
+   python -m src.scheduler
+   ```
+   ```bash
+   cd dashboard && npm install && npm run dev
+   ```
 
-#### Installation
-```bash
-git clone https://github.com/itripathiharsh/recap.git
-cd recap
+Open http://localhost:3000, add a meeting link, and the worker joins when it starts.
 
-# Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-playwright install chromium
-```
-
-#### Configuration
-Copy `.env.example` to `.env` and fill in your credentials:
-```bash
-cp .env.example .env
-```
-Key variables:
-- `SUPABASE_URL` and `SUPABASE_KEY`: Supabase database credentials
-- `GEMINI_API_KEY` & `GEMINI_API_KEY_2`: Primary Hinglish STT & MOM generation
-- `GROQ_API_KEY` & `GROQ_API_KEY_2`: Secondary Whisper Large v3 fallback
-- `HF_TOKEN`: HuggingFace token with access to `pyannote/speaker-diarization-3.1`
-- `DEFAULT_USER_NAME`: Your display name (e.g. `"Harsh Vardhan Tripathi"`)
-
-#### Start the Scheduler Daemon
-```bash
-# Start virtual audio & display
-pulseaudio --start
-export DISPLAY=:99
-Xvfb :99 -screen 0 1280x720x24 &
-
-# Launch scheduler
-python -m src.scheduler
-```
-
----
-
-### 2. Frontend Setup (Next.js Dashboard)
+## Tests
 
 ```bash
-cd dashboard
-npm install
-npm run dev
+pytest
+cd dashboard && node --test "src/lib/*.test.mjs"
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser:
-- `/` — Modern light-theme SaaS landing page with 5 views (*Features*, *How It Works*, *Pricing*, *Security*, *FAQ*).
-- `/dashboard` — Meeting overview, live worker telemetry, and instant scheduling.
-- `/meetings/[id]` — Detailed meeting view with verbatim Hinglish transcript, speaker renaming, and executive MOM.
+## Limitations
 
----
+- **Google Meet only.** Zoom and Teams are not supported.
+- **Someone may need to admit the bot**, and a change to Meet's page can break joining until the code is updated.
+- **Meetings are processed in the cloud.** Audio and transcripts go to Google or Groq. `STT_PROVIDER=whisper` tries the local model first, but still falls back to the cloud if it fails, and the minutes always use a cloud model.
+- **Free tiers have limits.** Long or frequent meetings can run out of quota.
+- **Names can be wrong** when people sound alike or talk over each other. Check the minutes before sharing them.
+- **GitHub Actions can start late.** Its schedule checks every 10 minutes and is not exact; use your own machine when timing matters.
+
+## Roadmap
+
+- [ ] Announce the recording in the meeting chat
+- [ ] Zoom and Microsoft Teams
+- [ ] Measure Hinglish accuracy on a public test set
 
 ## License
 
-Distributed under the MIT License. See `LICENSE` for more information.
+MIT
